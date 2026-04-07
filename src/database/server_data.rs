@@ -9,6 +9,8 @@ pub struct ServerData {
     pub default_config: RiichiConfig,
     pub game_log: Vec<GameLogEntry>,
     pub player_registry: HashMap<UserId, String>,
+    #[serde(default)]
+    pub player_stats: HashMap<UserId, PlayerStats>,
 }
 
 impl ServerData {
@@ -17,6 +19,7 @@ impl ServerData {
             default_config,
             game_log: Vec::new(),
             player_registry: HashMap::new(),
+            player_stats: HashMap::new(),
         }
     }
 
@@ -30,6 +33,9 @@ impl ServerData {
         }
         self.player_registry
             .insert(user_id, trimmed_name.to_string());
+        if let Some(stats) = self.player_stats.get_mut(&user_id) {
+            stats.player_name = trimmed_name.to_string();
+        }
         Ok(())
     }
 
@@ -42,41 +48,70 @@ impl ServerData {
     }
 
     pub fn add_game(&mut self, entry: GameLogEntry) {
+        for player in entry.results().players() {
+            let stats = self
+                .player_stats
+                .entry(player.player_id())
+                .or_insert_with(|| PlayerStats {
+                    player_id: player.player_id(),
+                    player_name: player.player_name().to_string(),
+                    games_played: 0,
+                    placements: [0; 4],
+                    total_score_change: 0,
+                    elo: 0,
+                });
+            stats.games_played += 1;
+            let placement = (player.placement() - 1) as usize;
+            if placement < 4 {
+                stats.placements[placement] += 1;
+            }
+            stats.total_score_change += player.net_score();
+        }
         self.game_log.push(entry);
     }
 
-    pub fn player_stats(&self, player_id: UserId) -> PlayerStats {
-        let mut player_name = self
-            .get_player_name(player_id)
-            .unwrap_or("Unknown")
-            .to_string();
-
-        let mut stats = PlayerStats {
-            player_id,
-            player_name: String::new(),
-            games_played: 0,
-            placements: [0; 4],
-            total_score_change: 0,
-        };
-
+    pub fn recalculate_stats(&mut self) {
+        self.player_stats.clear();
         for entry in &self.game_log {
             for player in entry.results().players() {
-                if player.player_id() == player_id {
-                    // Update name from history if we don't have a registry name
-                    if player_name == "Unknown" {
-                        player_name = player.player_name().to_string();
-                    }
-                    stats.games_played += 1;
-                    let placement = (player.placement() - 1) as usize;
-                    if placement < 4 {
-                        stats.placements[placement] += 1;
-                    }
-                    stats.total_score_change += player.net_score();
+                let stats = self
+                    .player_stats
+                    .entry(player.player_id())
+                    .or_insert_with(|| PlayerStats {
+                        player_id: player.player_id(),
+                        player_name: player.player_name().to_string(),
+                        games_played: 0,
+                        placements: [0; 4],
+                        total_score_change: 0,
+                        elo: 0,
+                    });
+                stats.games_played += 1;
+                let placement = (player.placement() - 1) as usize;
+                if placement < 4 {
+                    stats.placements[placement] += 1;
                 }
+                stats.total_score_change += player.net_score();
             }
         }
-        stats.player_name = player_name;
-        stats
+    }
+
+    pub fn player_stats(&self, player_id: UserId) -> Result<PlayerStats, RegisterError> {
+        let player_name = self
+            .get_player_name(player_id)
+            .ok_or(RegisterError::PlayerNotFound(player_id))?;
+
+        Ok(self
+            .player_stats
+            .get(&player_id)
+            .cloned()
+            .unwrap_or_else(|| PlayerStats {
+                player_id,
+                player_name: player_name.to_string(),
+                games_played: 0,
+                placements: [0; 4],
+                total_score_change: 0,
+                elo: 0,
+            }))
     }
 }
 
@@ -95,6 +130,7 @@ impl Default for ServerData {
 
 #[derive(Debug)]
 pub enum RegisterError {
+    PlayerNotFound(UserId),
     EmptyName,
     NameTooLong(usize),
 }
@@ -106,18 +142,23 @@ impl std::fmt::Display for RegisterError {
             RegisterError::NameTooLong(len) => {
                 write!(f, "Name too long: {} characters (max 32)", len)
             }
+            RegisterError::PlayerNotFound(player_id) => {
+                write!(f, "Player not found with id: {}", player_id)
+            }
         }
     }
 }
 
 impl std::error::Error for RegisterError {}
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlayerStats {
     pub player_id: UserId,
     pub player_name: String,
     pub games_played: u32,
     pub placements: [u32; 4],
     pub total_score_change: i32,
+    pub elo: i32,
 }
 
 impl PlayerStats {

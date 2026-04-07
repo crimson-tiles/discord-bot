@@ -14,8 +14,14 @@ impl PersistentData {
     pub async fn load(path: &str) -> Result<Self, BoxError> {
         match fs::read_to_string(path).await {
             Ok(content) => {
-                let data = serde_json::from_str(&content).map_err(|e| Box::new(e) as BoxError)?;
+                let mut data: Self =
+                    serde_json::from_str(&content).map_err(|e| Box::new(e) as BoxError)?;
                 println!("Loaded data from {}", path);
+                for server in data.servers.values_mut() {
+                    if server.player_stats.is_empty() && !server.game_log.is_empty() {
+                        server.recalculate_stats();
+                    }
+                }
                 Ok(data)
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {

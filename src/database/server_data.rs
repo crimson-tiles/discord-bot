@@ -81,6 +81,7 @@ impl ServerData {
                     placements: [0; 4],
                     total_score_change: 0,
                     elo: 1500.0,
+                    elo_history: Vec::new(),
                 },
             );
         }
@@ -116,6 +117,7 @@ impl ServerData {
             player_stats.games_played += 1;
             player_stats.placements[(player.placement() - 1) as usize] += 1;
             player_stats.total_score_change += player.raw_score();
+            player_stats.elo_history.push(player_stats.elo);
             player_stats.elo += adjusted_pts[&player.player_id()];
         }
 
@@ -207,6 +209,7 @@ pub struct PlayerStats {
     pub placements: [u32; 4],
     pub total_score_change: i32,
     pub elo: f64,
+    pub elo_history: Vec<f64>,
 }
 
 impl Default for PlayerStats {
@@ -218,6 +221,7 @@ impl Default for PlayerStats {
             placements: [0; 4],
             total_score_change: 0,
             elo: 1500.0,
+            elo_history: Vec::new(),
         }
     }
 }

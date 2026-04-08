@@ -69,17 +69,21 @@ impl ServerData {
         if trimmed_name.len() > 32 {
             return Err(RegisterError::NameTooLong(trimmed_name.len()));
         }
-        self.player_registry.insert(
-            user_id,
-            PlayerStats {
-                player_id: user_id,
-                player_name: trimmed_name.to_string(),
-                games_played: 0,
-                placements: [0; 4],
-                total_score_change: 0,
-                elo: 0,
-            },
-        );
+        if self.player_registry.contains_key(&user_id) {
+            self.player_registry.get_mut(&user_id).unwrap().player_name = trimmed_name.to_string();
+        } else {
+            self.player_registry.insert(
+                user_id,
+                PlayerStats {
+                    player_id: user_id,
+                    player_name: trimmed_name.to_string(),
+                    games_played: 0,
+                    placements: [0; 4],
+                    total_score_change: 0,
+                    elo: 1500.0,
+                },
+            );
+        }
         Ok(())
     }
 
@@ -89,65 +93,32 @@ impl ServerData {
             .map(|s| s.player_name.as_str())
     }
 
+    pub fn get_player_elo(&self, user_id: UserId) -> Option<f64> {
+        self.player_registry.get(&user_id).map(|s| s.elo)
+    }
+
     pub fn is_registered(&self, user_id: UserId) -> bool {
         self.player_registry.contains_key(&user_id)
     }
 
+    /// Adds a game to the log and updates player stats. Returns a map of player_id -> adjusted points.
     pub fn add_game(&mut self, entry: GameLogEntry) -> HashMap<UserId, f64> {
-        let mut current_elos = HashMap::new();
-        let target = entry.config().target_score() as f64;
+        let adjusted_pts = entry.results().calculate_elo_deltas(entry.config());
 
         for player in entry.results().players() {
-            let stats = self
+            // adjust player stats
+            let player_stats = self
                 .player_registry
                 .entry(player.player_id())
-                .or_insert_with(|| PlayerStats {
-                    player_id: player.player_id(),
-                    player_name: player.player_name().to_string(),
-                    games_played: 0,
-                    placements: [0; 4],
-                    total_score_change: 0,
-                    elo: 1500.0,
+                .or_insert_with(|| {
+                    PlayerStats::new(player.player_id(), player.player_name().to_string())
                 });
-            current_elos.insert(player.player_id(), stats.elo);
+            player_stats.games_played += 1;
+            player_stats.placements[(player.placement() - 1) as usize] += 1;
+            player_stats.total_score_change += player.raw_score();
+            player_stats.elo += adjusted_pts[&player.player_id()];
         }
 
-        let mut adjusted_pts = HashMap::new();
-        let players = entry.results().players();
-
-        for player in players {
-            let mut total_opponent_elo = 0.0;
-            for opponent in players {
-                if opponent.player_id() != player.player_id() {
-                    total_opponent_elo += current_elos[&opponent.player_id()];
-                }
-            }
-            let avg_opponent_elo = total_opponent_elo / 3.0;
-            let my_elo = current_elos[&player.player_id()];
-
-            let mut factor = (avg_opponent_elo / my_elo).sqrt();
-            factor = factor.max(0.5).min(2.0);
-
-            let raw_pts = player.final_score() as f64 + player.oka_payment() as f64;
-            let end_score = (raw_pts - target) / 1000.0 + player.uma_payment() as f64;
-
-            let mut adj = if end_score >= 0.0 {
-                end_score * factor
-            } else {
-                end_score / factor
-            };
-            adj = adj.clamp(-60.0, 60.0);
-
-            adjusted_pts.insert(player.player_id(), adj);
-        }
-
-        for player in players {
-            let stats = self.player_stats.get_mut(&player.player_id()).unwrap();
-            stats.games_played += 1;
-            stats.placements[(player.placement() - 1) as usize] += 1;
-            stats.total_score_change += player.net_score();
-            stats.elo += adjusted_pts[&player.player_id()];
-        }
         // add game to log
         self.game_log.push(entry);
         adjusted_pts
@@ -188,14 +159,7 @@ impl ServerData {
             .player_registry
             .get(&player_id)
             .cloned()
-            .unwrap_or_else(|| PlayerStats {
-                player_id,
-                player_name: player_name.to_string(),
-                games_played: 0,
-                placements: [0; 4],
-                total_score_change: 0,
-                elo: 1500.0,
-            }))
+            .unwrap_or_else(|| PlayerStats::new(player_id, player_name.to_string())))
     }
 }
 
@@ -245,7 +209,27 @@ pub struct PlayerStats {
     pub elo: f64,
 }
 
+impl Default for PlayerStats {
+    fn default() -> Self {
+        Self {
+            player_id: UserId::new(1), // Dummy ID, usually overwritten
+            player_name: String::new(),
+            games_played: 0,
+            placements: [0; 4],
+            total_score_change: 0,
+            elo: 1500.0,
+        }
+    }
+}
+
 impl PlayerStats {
+    pub fn new(player_id: UserId, player_name: String) -> Self {
+        Self {
+            player_id,
+            player_name,
+            ..Default::default()
+        }
+    }
     pub fn average_placement(&self) -> f64 {
         if self.games_played == 0 {
             return 0.0;

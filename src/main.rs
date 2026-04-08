@@ -36,7 +36,11 @@ async fn main() -> Result<(), Error> {
     let persistent_data = PersistentData::load(&data_file).await?;
 
     let options = poise::FrameworkOptions {
-        commands: vec![commands::register()],
+        commands: vec![
+            commands::register(),
+            commands::add_game(),
+            commands::standings(),
+        ],
 
         on_error: |error| Box::pin(on_error(error)),
         command_check: Some(|ctx| {

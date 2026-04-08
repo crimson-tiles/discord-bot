@@ -52,13 +52,11 @@ impl RiichiConfig {
             game_type_weights,
         })
     }
-
     pub fn uma(&self) -> [i32; 4] {
         self.uma
     }
-
     pub fn oka(&self) -> i32 {
-        (self.target_score - self.starting_score) * 4
+        self.target_score - self.starting_score
     }
     pub fn starting_score(&self) -> i32 {
         self.starting_score

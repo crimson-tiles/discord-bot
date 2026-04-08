@@ -58,19 +58,18 @@ pub async fn register(
 pub async fn add_game(
     ctx: Context<'_>,
     #[description = "1st place player"] p1: serenity::all::User,
-    #[description = "1st place score"] s1: i32,
+    #[description = "1st place raw score"] raw_s1: i32,
     #[description = "2nd place player"] p2: serenity::all::User,
-    #[description = "2nd place score"] s2: i32,
+    #[description = "2nd place raw score"] raw_s2: i32,
     #[description = "3rd place player"] p3: serenity::all::User,
-    #[description = "3rd place score"] s3: i32,
+    #[description = "3rd place raw score"] raw_s3: i32,
     #[description = "4th place player"] p4: serenity::all::User,
-    #[description = "4th place score"] s4: i32,
+    #[description = "4th place raw score"] raw_s4: i32,
     #[description = "Game type"] game_type: Option<crate::database::RiichiType>,
 ) -> Result<(), Error> {
     let guild_id = ctx
         .guild_id()
-        .expect("Guild ID should exist due to guild_only")
-        .to_string();
+        .expect("Guild ID should exist due to guild_only");
 
     let riichi_type = game_type.unwrap_or(crate::database::RiichiType::Hanchan);
 
@@ -80,15 +79,21 @@ pub async fn add_game(
         .entry(guild_id.clone())
         .or_insert_with(crate::database::ServerData::default);
 
-    let players = [(&p1, s1), (&p2, s2), (&p3, s3), (&p4, s4)];
+    if raw_s4 > raw_s3 || raw_s3 > raw_s2 || raw_s2 > raw_s1 {
+        ctx.send(CreateReply::default().content(
+            "Score order is invalid. Make sure to list players in descending order of score.",
+        ))
+        .await?;
+        return Ok(());
+    }
+
+    let players = [(&p1, raw_s1), (&p2, raw_s2), (&p3, raw_s3), (&p4, raw_s4)];
     let mut unregistered_users = Vec::new();
     let mut player_names = Vec::new();
 
     for (user, _) in players {
         if !server_data.is_registered(user.id) {
             unregistered_users.push(user.id);
-            // Auto-register with Discord username
-            let _ = server_data.register_player(user.id, user.name.clone());
         }
         player_names.push(
             server_data
@@ -105,14 +110,41 @@ pub async fn add_game(
 
     let config = server_data.default_config.clone();
     let uma = config.uma();
-    let oka = config.oka();
 
     // Construct PlayerResults
     let results = [
-        crate::database::PlayerResult::new(p1.id, p1_name.clone(), 1, s1, uma[0], oka)?,
-        crate::database::PlayerResult::new(p2.id, p2_name.clone(), 2, s2, uma[1], 0)?,
-        crate::database::PlayerResult::new(p3.id, p3_name.clone(), 3, s3, uma[2], 0)?,
-        crate::database::PlayerResult::new(p4.id, p4_name.clone(), 4, s4, uma[3], 0)?,
+        crate::database::PlayerResult::new(
+            p1.id,
+            p1_name.clone(),
+            1,
+            raw_s1,
+            uma[0],
+            server_data.get_player_elo(p1.id).unwrap_or(1500.0),
+        )?,
+        crate::database::PlayerResult::new(
+            p2.id,
+            p2_name.clone(),
+            2,
+            raw_s2,
+            uma[1],
+            server_data.get_player_elo(p2.id).unwrap_or(1500.0),
+        )?,
+        crate::database::PlayerResult::new(
+            p3.id,
+            p3_name.clone(),
+            3,
+            raw_s3,
+            uma[2],
+            server_data.get_player_elo(p3.id).unwrap_or(1500.0),
+        )?,
+        crate::database::PlayerResult::new(
+            p4.id,
+            p4_name.clone(),
+            4,
+            raw_s4,
+            uma[3],
+            server_data.get_player_elo(p4.id).unwrap_or(1500.0),
+        )?,
     ];
 
     let riichi_results = match crate::database::RiichiResults::new(results) {
@@ -139,6 +171,11 @@ pub async fn add_game(
         return Ok(());
     }
 
+    let end_1 = riichi_results.players()[0].end_score(&config);
+    let end_2 = riichi_results.players()[1].end_score(&config);
+    let end_3 = riichi_results.players()[2].end_score(&config);
+    let end_4 = riichi_results.players()[3].end_score(&config);
+
     let time_now = chrono::Utc::now();
 
     // Create log entry and update stats
@@ -153,12 +190,6 @@ pub async fn add_game(
         eprintln!("Failed to save data: {}", e);
     }
 
-    let t = config.target_score() as f64;
-    let end_1 = (s1 as f64 + oka as f64 - t) / 1000.0 + uma[0] as f64;
-    let end_2 = (s2 as f64 - t) / 1000.0 + uma[1] as f64;
-    let end_3 = (s3 as f64 - t) / 1000.0 + uma[2] as f64;
-    let end_4 = (s4 as f64 - t) / 1000.0 + uma[3] as f64;
-
     let elo_1 = elo_changes.get(&p1.id).copied().unwrap_or(0.0);
     let elo_2 = elo_changes.get(&p2.id).copied().unwrap_or(0.0);
     let elo_3 = elo_changes.get(&p3.id).copied().unwrap_or(0.0);
@@ -166,27 +197,27 @@ pub async fn add_game(
 
     let description = format!(
         "```\n\
-        Place | Player                         | Raw Score | End Score | Elo Change\n\
-        ------|--------------------------------|-----------|-----------|-----------\n\
-        1st   | {:<30} | {:>9} | {:>9.1} | {:>10.1}\n\
-        2nd   | {:<30} | {:>9} | {:>9.1} | {:>10.1}\n\
-        3rd   | {:<30} | {:>9} | {:>9.1} | {:>10.1}\n\
-        4th   | {:<30} | {:>9} | {:>9.1} | {:>10.1}\n\
+        Pl | Player          | Raw   | End   | Elo \n\
+        ---|-----------------|-------|-------|-----\n\
+        1st| {:<15.15} | {:>5} | {:>5.1} | {:>4.1}\n\
+        2nd| {:<15.15} | {:>5} | {:>5.1} | {:>4.1}\n\
+        3rd| {:<15.15} | {:>5} | {:>5.1} | {:>4.1}\n\
+        4th| {:<15.15} | {:>5} | {:>5.1} | {:>4.1}\n\
         ```",
         p1_name,
-        s1,
+        raw_s1,
         end_1,
         elo_1,
         p2_name,
-        s2,
+        raw_s2,
         end_2,
         elo_2,
         p3_name,
-        s3,
+        raw_s3,
         end_3,
         elo_3,
         p4_name,
-        s4,
+        raw_s4,
         end_4,
         elo_4
     );
@@ -219,16 +250,15 @@ pub async fn add_game(
 pub async fn standings(ctx: Context<'_>) -> Result<(), Error> {
     let guild_id = ctx
         .guild_id()
-        .expect("Guild ID should exist due to guild_only")
-        .to_string();
+        .expect("Guild ID should exist due to guild_only");
 
     let data = ctx.data().lock().await;
     let mut players: Vec<(String, f64)> = Vec::new();
 
     if let Some(sd) = data.servers.get(&guild_id) {
-        for (id, name) in &sd.player_registry {
-            let elo = sd.player_stats.get(id).map_or(1500.0, |stats| stats.elo);
-            players.push((name.clone(), elo));
+        for (id, player) in &sd.player_registry {
+            let elo = sd.player_registry.get(id).map_or(1500.0, |stats| stats.elo);
+            players.push((player.player_name.clone(), elo));
         }
     }
 

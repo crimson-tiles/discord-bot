@@ -1,16 +1,17 @@
 use crate::database::riichi_config::RiichiConfig;
 use serde::{Deserialize, Serialize};
 use serenity::model::id::UserId;
+use std::collections::HashMap;
 
+/// Represents the results of a single player in a game.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlayerResult {
     player_id: UserId,
     player_name: String,
     placement: u32,
-    final_score: i32,
-    uma_payment: i32,
-    oka_payment: i32,
-    previous_elo: i32,
+    raw_score: i32,
+    uma: i32,
+    previous_elo: f64,
 }
 
 impl PlayerResult {
@@ -18,10 +19,9 @@ impl PlayerResult {
         player_id: UserId,
         player_name: String,
         placement: u32,
-        final_score: i32,
-        uma_payment: i32,
-        oka_payment: i32,
-        previous_elo: i32,
+        raw_score: i32,
+        uma: i32,
+        previous_elo: f64,
     ) -> Result<Self, ResultError> {
         if player_name.trim().is_empty() {
             return Err(ResultError::EmptyPlayerName);
@@ -36,13 +36,11 @@ impl PlayerResult {
             player_id,
             player_name,
             placement,
-            final_score,
-            uma_payment,
-            oka_payment,
+            raw_score,
+            uma,
             previous_elo,
         })
     }
-
     pub fn player_id(&self) -> UserId {
         self.player_id
     }
@@ -52,20 +50,27 @@ impl PlayerResult {
     pub fn placement(&self) -> u32 {
         self.placement
     }
-    pub fn final_score(&self) -> i32 {
-        self.final_score
+    pub fn raw_score(&self) -> i32 {
+        self.raw_score
     }
-    pub fn uma_payment(&self) -> i32 {
-        self.uma_payment
+    pub fn uma(&self) -> i32 {
+        self.uma
     }
-    pub fn oka_payment(&self) -> i32 {
-        self.oka_payment
-    }
-    pub fn net_score(&self) -> i32 {
-        self.final_score + self.uma_payment + self.oka_payment
-    }
-    pub fn previous_elo(&self) -> i32 {
+    pub fn previous_elo(&self) -> f64 {
         self.previous_elo
+    }
+
+    pub fn end_score(&self, config: &RiichiConfig) -> f64 {
+        let target = config.target_score();
+        let oka_diff = target - config.starting_score();
+
+        let raw_pts = self.raw_score()
+            + (if self.placement() == 1 {
+                oka_diff * 3
+            } else {
+                -oka_diff
+            });
+        (raw_pts - target) as f64 / 1000.0 + self.uma() as f64
     }
 }
 
@@ -114,33 +119,24 @@ impl RiichiResults {
 
     pub fn validate_with_config(&self, config: &RiichiConfig) -> Result<(), ResultError> {
         let uma = config.uma();
-        let oka = config.oka();
         let mut uma_by_placement = [0; 5];
         for (i, &u) in uma.iter().enumerate() {
             uma_by_placement[i + 1] = u;
         }
-        
+
         let total_expected_score = config.starting_score() * 4;
         let mut total_score = 0;
-        
+
         for player in &self.players {
             let expected_uma = uma_by_placement[player.placement() as usize];
-            if player.uma_payment() != expected_uma {
+            if player.uma() != expected_uma {
                 return Err(ResultError::UmaMismatch {
                     placement: player.placement(),
                     expected: expected_uma,
-                    got: player.uma_payment(),
+                    got: player.uma(),
                 });
             }
-            let expected_oka = if player.placement() == 1 { oka } else { 0 };
-            if player.oka_payment() != expected_oka {
-                return Err(ResultError::OkaMismatch {
-                    placement: player.placement(),
-                    expected: expected_oka,
-                    got: player.oka_payment(),
-                });
-            }
-            total_score += player.final_score();
+            total_score += player.raw_score();
         }
         if total_score != total_expected_score {
             return Err(ResultError::ScoreMismatch {
@@ -149,6 +145,37 @@ impl RiichiResults {
             });
         }
         Ok(())
+    }
+
+    pub fn calculate_elo_deltas(&self, config: &RiichiConfig) -> HashMap<UserId, f64> {
+        let mut adjusted_pts = HashMap::new();
+
+        for player in &self.players {
+            let mut total_opponent_elo = 0.0;
+            for opponent in &self.players {
+                if opponent.player_id() != player.player_id() {
+                    total_opponent_elo += opponent.previous_elo();
+                }
+            }
+            let avg_opponent_elo = total_opponent_elo / 3.0;
+            let my_elo = player.previous_elo();
+
+            let mut factor = (avg_opponent_elo / my_elo).sqrt();
+            factor = factor.max(0.5).min(2.0);
+
+            let end_score = player.end_score(config);
+
+            let mut adj = if end_score >= 0.0 {
+                end_score * factor
+            } else {
+                end_score / factor
+            };
+            adj = adj.clamp(-60.0, 60.0);
+
+            adjusted_pts.insert(player.player_id(), adj);
+        }
+
+        adjusted_pts
     }
 }
 
@@ -211,11 +238,9 @@ impl std::fmt::Display for ResultError {
                 "OKA mismatch for placement {}: expected {}, got {}",
                 placement, expected, got
             ),
-            ResultError::ScoreMismatch { expected, got } => write!(
-                f,
-                "Score mismatch: expected {}, got {}",
-                expected, got
-            ),
+            ResultError::ScoreMismatch { expected, got } => {
+                write!(f, "Score mismatch: expected {}, got {}", expected, got)
+            }
         }
     }
 }

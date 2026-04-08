@@ -42,6 +42,7 @@ impl PersistentData {
     }
 }
 
+/// Server specific data
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServerData {
     pub default_config: RiichiConfig,
@@ -85,7 +86,10 @@ impl ServerData {
         self.player_registry.contains_key(&user_id)
     }
 
-    pub fn add_game(&mut self, entry: GameLogEntry) {
+    pub fn add_game(&mut self, entry: GameLogEntry) -> HashMap<UserId, f64> {
+        let mut current_elos = HashMap::new();
+        let target = entry.config().target_score() as f64;
+
         for player in entry.results().players() {
             let stats = self
                 .player_stats
@@ -96,40 +100,59 @@ impl ServerData {
                     games_played: 0,
                     placements: [0; 4],
                     total_score_change: 0,
-                    elo: 0,
+                    elo: 1500.0,
                 });
+            current_elos.insert(player.player_id(), stats.elo);
+        }
+
+        let mut adjusted_pts = HashMap::new();
+        let players = entry.results().players();
+
+        for player in players {
+            let mut total_opponent_elo = 0.0;
+            for opponent in players {
+                if opponent.player_id() != player.player_id() {
+                    total_opponent_elo += current_elos[&opponent.player_id()];
+                }
+            }
+            let avg_opponent_elo = total_opponent_elo / 3.0;
+            let my_elo = current_elos[&player.player_id()];
+
+            let mut factor = (avg_opponent_elo / my_elo).sqrt();
+            factor = factor.max(0.5).min(2.0);
+
+            let raw_pts = player.final_score() as f64 + player.oka_payment() as f64;
+            let end_score = (raw_pts - target) / 1000.0 + player.uma_payment() as f64;
+
+            let mut adj = if end_score >= 0.0 {
+                end_score * factor
+            } else {
+                end_score / factor
+            };
+            adj = adj.clamp(-60.0, 60.0);
+
+            adjusted_pts.insert(player.player_id(), adj);
+        }
+
+        for player in players {
+            let stats = self.player_stats.get_mut(&player.player_id()).unwrap();
             stats.games_played += 1;
             let placement = (player.placement() - 1) as usize;
             if placement < 4 {
                 stats.placements[placement] += 1;
             }
             stats.total_score_change += player.net_score();
+            stats.elo += adjusted_pts[&player.player_id()];
         }
         self.game_log.push(entry);
+        adjusted_pts
     }
 
     pub fn recalculate_stats(&mut self) {
+        let logs = std::mem::take(&mut self.game_log);
         self.player_stats.clear();
-        for entry in &self.game_log {
-            for player in entry.results().players() {
-                let stats = self
-                    .player_stats
-                    .entry(player.player_id())
-                    .or_insert_with(|| PlayerStats {
-                        player_id: player.player_id(),
-                        player_name: player.player_name().to_string(),
-                        games_played: 0,
-                        placements: [0; 4],
-                        total_score_change: 0,
-                        elo: 0,
-                    });
-                stats.games_played += 1;
-                let placement = (player.placement() - 1) as usize;
-                if placement < 4 {
-                    stats.placements[placement] += 1;
-                }
-                stats.total_score_change += player.net_score();
-            }
+        for entry in logs {
+            self.add_game(entry);
         }
     }
 
@@ -148,7 +171,7 @@ impl ServerData {
                 games_played: 0,
                 placements: [0; 4],
                 total_score_change: 0,
-                elo: 0,
+                elo: 1500.0,
             }))
     }
 }
@@ -160,7 +183,7 @@ impl Default for ServerData {
         weights.insert(RiichiType::Hanchan, 1.0);
         weights.insert(RiichiType::EastOnly, 0.5);
 
-        let config = RiichiConfig::new(uma, 0, 25_000, 30_000, weights)
+        let config = RiichiConfig::new(uma, 25_000, 30_000, weights)
             .expect("Default config should be valid");
         Self::new(config)
     }
@@ -196,7 +219,7 @@ pub struct PlayerStats {
     pub games_played: u32,
     pub placements: [u32; 4],
     pub total_score_change: i32,
-    pub elo: i32,
+    pub elo: f64,
 }
 
 impl PlayerStats {

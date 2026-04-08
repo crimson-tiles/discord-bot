@@ -116,6 +116,10 @@ impl RiichiResults {
         for (i, &u) in uma.iter().enumerate() {
             uma_by_placement[i + 1] = u;
         }
+        
+        let total_expected_score = config.starting_score() * 4;
+        let mut total_score = 0;
+        
         for player in &self.players {
             let expected_uma = uma_by_placement[player.placement() as usize];
             if player.uma_payment() != expected_uma {
@@ -133,6 +137,13 @@ impl RiichiResults {
                     got: player.oka_payment(),
                 });
             }
+            total_score += player.final_score();
+        }
+        if total_score != total_expected_score {
+            return Err(ResultError::ScoreMismatch {
+                expected: total_expected_score,
+                got: total_score,
+            });
         }
         Ok(())
     }
@@ -152,6 +163,10 @@ pub enum ResultError {
     },
     OkaMismatch {
         placement: u32,
+        expected: i32,
+        got: i32,
+    },
+    ScoreMismatch {
         expected: i32,
         got: i32,
     },
@@ -192,6 +207,11 @@ impl std::fmt::Display for ResultError {
                 f,
                 "OKA mismatch for placement {}: expected {}, got {}",
                 placement, expected, got
+            ),
+            ResultError::ScoreMismatch { expected, got } => write!(
+                f,
+                "Score mismatch: expected {}, got {}",
+                expected, got
             ),
         }
     }

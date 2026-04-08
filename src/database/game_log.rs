@@ -3,9 +3,12 @@ use crate::database::riichi_results::{ResultError, RiichiResults};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(
+    Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash, poise::ChoiceParameter,
+)]
 pub enum RiichiType {
     Hanchan,
+    #[name = "East Only"]
     EastOnly,
 }
 

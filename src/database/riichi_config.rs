@@ -2,13 +2,11 @@ use crate::database::RiichiType;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-/// Game configuration with validated constraints
+/// Game configuration settings
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RiichiConfig {
     /// UMA payments for [1st, 2nd, 3rd, 4th] placements
     uma: [i32; 4],
-    /// OKA bonus, typically paid to 1st place (must be >= 0)
-    oka: i32,
     /// Starting point score for players
     starting_score: i32,
     /// Target score to reach (typically equals starting_score)
@@ -20,16 +18,12 @@ pub struct RiichiConfig {
 impl RiichiConfig {
     pub fn new(
         uma: [i32; 4],
-        oka: i32,
         starting_score: i32,
         target_score: i32,
         game_type_weights: HashMap<RiichiType, f64>,
     ) -> Result<Self, ConfigError> {
         if uma.iter().sum::<i32>() != 0 {
             return Err(ConfigError::UmaNotZeroSum(uma.iter().sum()));
-        }
-        if oka < 0 {
-            return Err(ConfigError::NegativeOka(oka));
         }
         if starting_score <= 0 {
             return Err(ConfigError::InvalidStartingScore(starting_score));
@@ -53,7 +47,6 @@ impl RiichiConfig {
         }
         Ok(Self {
             uma,
-            oka,
             starting_score,
             target_score,
             game_type_weights,
@@ -63,8 +56,9 @@ impl RiichiConfig {
     pub fn uma(&self) -> [i32; 4] {
         self.uma
     }
+
     pub fn oka(&self) -> i32 {
-        self.oka
+        (self.target_score - self.starting_score) * 4
     }
     pub fn starting_score(&self) -> i32 {
         self.starting_score
@@ -80,7 +74,6 @@ impl RiichiConfig {
 #[derive(Debug)]
 pub enum ConfigError {
     UmaNotZeroSum(i32),
-    NegativeOka(i32),
     InvalidStartingScore(i32),
     InvalidTargetScore { target: i32, starting: i32 },
     EmptyGameTypeWeights,
@@ -92,7 +85,6 @@ impl std::fmt::Display for ConfigError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ConfigError::UmaNotZeroSum(sum) => write!(f, "UMA must sum to 0, but sums to {}", sum),
-            ConfigError::NegativeOka(oka) => write!(f, "OKA must be non-negative, got {}", oka),
             ConfigError::InvalidStartingScore(score) => {
                 write!(f, "Starting score must be positive, got {}", score)
             }

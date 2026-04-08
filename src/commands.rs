@@ -17,18 +17,15 @@ pub async fn register(
         .guild_id()
         .expect("Guild ID should exist due to guild_only");
 
-    let guild_id_str = guild_id.to_string();
-
     // Lock the data and get mutable access
     let mut data = ctx.data().lock().await;
 
     // Get or create server data
-    if !data.servers.contains_key(&guild_id_str) {
+    if !data.servers.contains_key(&guild_id) {
         data.servers
-            .insert(guild_id_str.clone(), crate::database::ServerData::default());
+            .insert(guild_id.clone(), crate::database::ServerData::default());
     }
-
-    let server_data = data.servers.get_mut(&guild_id_str).unwrap();
+    let server_data = data.servers.get_mut(&guild_id).unwrap();
 
     // Try to register the player
     match server_data.register_player(user_id, name.clone()) {

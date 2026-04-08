@@ -1,6 +1,7 @@
 use crate::database::riichi_config::RiichiConfig;
 use crate::database::{RiichiType, game_log::GameLogEntry};
 use serde::{Deserialize, Serialize};
+use serenity::model::id::GuildId;
 use serenity::model::id::UserId;
 use std::collections::HashMap;
 use tokio::fs;
@@ -10,7 +11,7 @@ type BoxError = Box<dyn std::error::Error + Send + Sync>;
 /// Top level hashmap for each server where GuildId is the key
 #[derive(Serialize, Deserialize, Default)]
 pub struct PersistentData {
-    pub servers: HashMap<String, ServerData>,
+    pub servers: HashMap<GuildId, ServerData>,
 }
 
 impl PersistentData {
@@ -47,9 +48,8 @@ impl PersistentData {
 pub struct ServerData {
     pub default_config: RiichiConfig,
     pub game_log: Vec<GameLogEntry>,
-    pub player_registry: HashMap<UserId, String>,
     #[serde(default)]
-    pub player_stats: HashMap<UserId, PlayerStats>,
+    pub player_registry: HashMap<UserId, PlayerStats>,
 }
 
 impl ServerData {
@@ -58,7 +58,6 @@ impl ServerData {
             default_config,
             game_log: Vec::new(),
             player_registry: HashMap::new(),
-            player_stats: HashMap::new(),
         }
     }
 
@@ -70,16 +69,24 @@ impl ServerData {
         if trimmed_name.len() > 32 {
             return Err(RegisterError::NameTooLong(trimmed_name.len()));
         }
-        self.player_registry
-            .insert(user_id, trimmed_name.to_string());
-        if let Some(stats) = self.player_stats.get_mut(&user_id) {
-            stats.player_name = trimmed_name.to_string();
-        }
+        self.player_registry.insert(
+            user_id,
+            PlayerStats {
+                player_id: user_id,
+                player_name: trimmed_name.to_string(),
+                games_played: 0,
+                placements: [0; 4],
+                total_score_change: 0,
+                elo: 0,
+            },
+        );
         Ok(())
     }
 
     pub fn get_player_name(&self, user_id: UserId) -> Option<&str> {
-        self.player_registry.get(&user_id).map(|s| s.as_str())
+        self.player_registry
+            .get(&user_id)
+            .map(|s| s.player_name.as_str())
     }
 
     pub fn is_registered(&self, user_id: UserId) -> bool {
@@ -92,7 +99,7 @@ impl ServerData {
 
         for player in entry.results().players() {
             let stats = self
-                .player_stats
+                .player_registry
                 .entry(player.player_id())
                 .or_insert_with(|| PlayerStats {
                     player_id: player.player_id(),
@@ -137,24 +144,40 @@ impl ServerData {
         for player in players {
             let stats = self.player_stats.get_mut(&player.player_id()).unwrap();
             stats.games_played += 1;
-            let placement = (player.placement() - 1) as usize;
-            if placement < 4 {
-                stats.placements[placement] += 1;
-            }
+            stats.placements[(player.placement() - 1) as usize] += 1;
             stats.total_score_change += player.net_score();
             stats.elo += adjusted_pts[&player.player_id()];
         }
+        // add game to log
         self.game_log.push(entry);
         adjusted_pts
     }
 
+    /*
     pub fn recalculate_stats(&mut self) {
-        let logs = std::mem::take(&mut self.game_log);
-        self.player_stats.clear();
-        for entry in logs {
-            self.add_game(entry);
+        for entry in &self.game_log {
+            for player in entry.results().players() {
+                let stats = self
+                    .player_stats
+                    .entry(player.player_id())
+                    .or_insert_with(|| PlayerStats {
+                        player_id: player.player_id(),
+                        player_name: player.player_name().to_string(),
+                        games_played: 0,
+                        placements: [0; 4],
+                        total_score_change: 0,
+                        elo: 0,
+                    });
+                stats.games_played += 1;
+                let placement = (player.placement() - 1) as usize;
+                if placement < 4 {
+                    stats.placements[placement] += 1;
+                }
+                stats.total_score_change += player.net_score();
+            }
         }
     }
+    */
 
     pub fn player_stats(&self, player_id: UserId) -> Result<PlayerStats, RegisterError> {
         let player_name = self
@@ -162,7 +185,7 @@ impl ServerData {
             .ok_or(RegisterError::PlayerNotFound(player_id))?;
 
         Ok(self
-            .player_stats
+            .player_registry
             .get(&player_id)
             .cloned()
             .unwrap_or_else(|| PlayerStats {

@@ -10,6 +10,7 @@ pub struct PlayerResult {
     final_score: i32,
     uma_payment: i32,
     oka_payment: i32,
+    previous_elo: i32,
 }
 
 impl PlayerResult {
@@ -20,6 +21,7 @@ impl PlayerResult {
         final_score: i32,
         uma_payment: i32,
         oka_payment: i32,
+        previous_elo: i32,
     ) -> Result<Self, ResultError> {
         if player_name.trim().is_empty() {
             return Err(ResultError::EmptyPlayerName);
@@ -37,6 +39,7 @@ impl PlayerResult {
             final_score,
             uma_payment,
             oka_payment,
+            previous_elo,
         })
     }
 
@@ -61,6 +64,9 @@ impl PlayerResult {
     pub fn net_score(&self) -> i32 {
         self.final_score + self.uma_payment + self.oka_payment
     }
+    pub fn previous_elo(&self) -> i32 {
+        self.previous_elo
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -73,9 +79,6 @@ impl RiichiResults {
         let mut placements = [false; 5];
         for player in &player_results {
             let p = player.placement() as usize;
-            if p < 1 || p > 4 {
-                return Err(ResultError::InvalidPlacement(player.placement()));
-            }
             if placements[p] {
                 return Err(ResultError::DuplicatePlacement(player.placement()));
             }

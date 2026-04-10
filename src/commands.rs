@@ -171,18 +171,32 @@ pub async fn add_game(
         return Ok(());
     }
 
-    let end_1 = riichi_results.players()[0].end_score(&config);
-    let end_2 = riichi_results.players()[1].end_score(&config);
-    let end_3 = riichi_results.players()[2].end_score(&config);
-    let end_4 = riichi_results.players()[3].end_score(&config);
-
     let time_now = chrono::Utc::now();
 
     // Create log entry and update stats
-    let entry =
-        crate::database::GameLogEntry::new(time_now, riichi_type, config.clone(), riichi_results)?;
+    let id = server_data.game_log.len() as u32 + 1;
+    let entry = crate::database::GameLogEntry::new(
+        time_now,
+        riichi_type,
+        id,
+        config.clone(),
+        riichi_results,
+    )?;
 
-    let elo_changes = server_data.add_game(entry);
+    let report_path = match entry.generate_report(guild_id) {
+        Ok(path) => Some(path),
+        Err(e) => {
+            eprintln!("Failed to generate report: {}", e);
+            None
+        }
+    };
+
+    let mut reply = CreateReply::default();
+
+    if let Err(e) = server_data.add_game(entry) {
+        eprintln!("Failed to add game: {}", e);
+        reply = reply.content("Unable to generate report image, game was still saved")
+    }
 
     // Save data
     let data_file = env::var("DATA_FILE").unwrap_or_else(|_| "game_data.json".to_string());
@@ -190,44 +204,11 @@ pub async fn add_game(
         eprintln!("Failed to save data: {}", e);
     }
 
-    let elo_1 = elo_changes.get(&p1.id).copied().unwrap_or(0.0);
-    let elo_2 = elo_changes.get(&p2.id).copied().unwrap_or(0.0);
-    let elo_3 = elo_changes.get(&p3.id).copied().unwrap_or(0.0);
-    let elo_4 = elo_changes.get(&p4.id).copied().unwrap_or(0.0);
-
-    let description = format!(
-        "```\n\
-        Pl | Player          | Raw   | End   | Elo \n\
-        ---|-----------------|-------|-------|-----\n\
-        1st| {:<15.15} | {:>5} | {:>5.1} | {:>4.1}\n\
-        2nd| {:<15.15} | {:>5} | {:>5.1} | {:>4.1}\n\
-        3rd| {:<15.15} | {:>5} | {:>5.1} | {:>4.1}\n\
-        4th| {:<15.15} | {:>5} | {:>5.1} | {:>4.1}\n\
-        ```",
-        p1_name,
-        raw_s1,
-        end_1,
-        elo_1,
-        p2_name,
-        raw_s2,
-        end_2,
-        elo_2,
-        p3_name,
-        raw_s3,
-        end_3,
-        elo_3,
-        p4_name,
-        raw_s4,
-        end_4,
-        elo_4
-    );
-
-    let embed = serenity::all::CreateEmbed::new()
-        .title(format!("Game at {}", time_now.format("%Y-%m-%d %H:%M")))
-        .description(description)
-        .color(0x2ecc71);
-
-    let mut reply = CreateReply::default().embed(embed);
+    if let Some(path) = report_path {
+        if let Ok(attachment) = serenity::all::CreateAttachment::path(&path).await {
+            reply = reply.attachment(attachment);
+        }
+    }
 
     if !unregistered_users.is_empty() {
         let pings: Vec<String> = unregistered_users

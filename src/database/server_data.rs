@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use serenity::model::id::GuildId;
 use serenity::model::id::UserId;
 use std::collections::HashMap;
+use std::io::Error;
 use tokio::fs;
 
 type BoxError = Box<dyn std::error::Error + Send + Sync>;
@@ -47,7 +48,7 @@ impl PersistentData {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServerData {
     pub default_config: RiichiConfig,
-    pub game_log: Vec<GameLogEntry>,
+    pub game_log: HashMap<u32, GameLogEntry>,
     #[serde(default)]
     pub player_registry: HashMap<UserId, PlayerStats>,
 }
@@ -56,7 +57,7 @@ impl ServerData {
     pub fn new(default_config: RiichiConfig) -> Self {
         Self {
             default_config,
-            game_log: Vec::new(),
+            game_log: HashMap::new(),
             player_registry: HashMap::new(),
         }
     }
@@ -103,8 +104,8 @@ impl ServerData {
     }
 
     /// Adds a game to the log and updates player stats. Returns a map of player_id -> adjusted points.
-    pub fn add_game(&mut self, entry: GameLogEntry) -> HashMap<UserId, f64> {
-        let adjusted_pts = entry.results().calculate_elo_deltas(entry.config());
+    pub fn add_game(&mut self, entry: GameLogEntry) -> Result<(), Error> {
+        let elo_change = entry.results().calculate_elo_deltas(entry.config());
 
         for player in entry.results().players() {
             // adjust player stats
@@ -118,12 +119,12 @@ impl ServerData {
             player_stats.placements[(player.placement() - 1) as usize] += 1;
             player_stats.total_score_change += player.raw_score();
             player_stats.elo_history.push(player_stats.elo);
-            player_stats.elo += adjusted_pts[&player.player_id()];
+            player_stats.elo += elo_change[&player.player_id()];
         }
 
         // add game to log
-        self.game_log.push(entry);
-        adjusted_pts
+        self.game_log.insert(entry.id(), entry);
+        Ok(())
     }
 
     /*
@@ -250,5 +251,9 @@ impl PlayerStats {
             return 0.0;
         }
         self.total_score_change as f64 / self.games_played as f64
+    }
+
+    pub fn generate_scorecard(&self) -> String {
+        todo!()
     }
 }
